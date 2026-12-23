@@ -75,7 +75,13 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
-        deny_patterns = json.loads(open(DENYLIST, "rb").read().decode("utf-8"))["patterns"]
+        deny_patterns = C.load_denylist(DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
+    try:
         schema = json.loads(open(args.schema, "rb").read().decode("utf-8"))
     except (OSError, ValueError) as exc:
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error=str(exc), exit_code=2))

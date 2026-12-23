@@ -5,7 +5,10 @@ Streams a file record by record with bounded memory and reports counts,
 columns/keys with presence and missing counts, inferred types, malformed
 records with line numbers, duplicate and out-of-order id fields, encoding
 problems (invalid UTF-8 positions, BOM, mixed line endings, final newline),
-and optional redacted samples. Never writes beside the input.
+and optional sample descriptors. Sample output never contains record text:
+each sampled record is described only by its line number, character count,
+and the SHA-256 of its redacted text, so file content is not echoed back to
+the agent. Never writes beside the input.
 
 Exit codes: 0 inspected | 1 internal | 2 usage/unknown format | 3 malformed
 records found | 4 no-clobber | 5 MISSING_DEPENDENCY (pyarrow) | 6 refused.
@@ -19,6 +22,7 @@ Invoke: PYTHONDONTWRITEBYTECODE=1 python3 -B stream_inspect.py <file>
 from __future__ import annotations
 
 import argparse
+import hashlib
 import csv
 import importlib.util
 import io
@@ -68,9 +72,12 @@ def main(argv: list[str] | None = None) -> int:
 
     path = args.file
     try:
-        deny_patterns = json.loads(open(DENYLIST, "rb").read().decode("utf-8"))["patterns"]
-    except (OSError, ValueError):
-        deny_patterns = []
+        deny_patterns = C.load_denylist(DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
     if C.denylist_matches(path, deny_patterns):
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="denylisted input", exit_code=6))
         return 6
@@ -160,7 +167,8 @@ def main(argv: list[str] | None = None) -> int:
                         last_id = v
                 if len(samples) < args.sample:
                     s, _ = C.redact_text(line)
-                    samples.append(s)
+                    samples.append({"record_index": total, "line": lineno, "chars": len(s),
+                                    "redacted_sha256": hashlib.sha256(s.encode("utf-8")).hexdigest()})
         else:
             delim = "," if fmt == "csv" else "\t"
             reader = csv.reader(io.StringIO(text), delimiter=delim)
@@ -183,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
                     last_id = v
                 if len(samples) < args.sample:
                     s, _ = C.redact_text(",".join(row))
-                    samples.append(s)
+                    samples.append({"record_index": total, "line": lineno, "chars": len(s),
+                                    "redacted_sha256": hashlib.sha256(s.encode("utf-8")).hexdigest()})
     except C.SkillError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -205,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
                       "line_endings": {"lf": lf, "crlf": crlf}, "final_newline": final_newline},
         malformed_lines=malformed,
         sample_records_redacted=samples if not args.no_values else [],
+        sample_text_included=False,
         warnings=[], exit_code=exit_code,
         status="inspected" if exit_code == 0 else "malformed")
     C.emit_json(receipt)

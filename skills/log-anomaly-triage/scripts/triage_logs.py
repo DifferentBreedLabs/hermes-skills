@@ -21,6 +21,7 @@ Invoke: PYTHONDONTWRITEBYTECODE=1 python3 -B triage_logs.py <log-file>...
 from __future__ import annotations
 
 import argparse
+import hashlib
 import datetime as dt
 import json
 import os
@@ -117,9 +118,12 @@ def main(argv: list[str] | None = None) -> int:
         threshold_sha = C.sha256_file(args.thresholds)
 
     try:
-        deny_patterns = json.loads(open(DENYLIST, "rb").read().decode("utf-8"))["patterns"]
-    except (OSError, ValueError):
-        deny_patterns = []
+        deny_patterns = C.load_denylist(DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
 
     groups: dict[tuple, dict] = {}
     hard: dict[str, dict] = {}
@@ -221,7 +225,9 @@ def main(argv: list[str] | None = None) -> int:
                 sig, _ = C.redact_text(normalize_signature(msg))
                 key = (sig, sev)
                 g = groups.setdefault(key, {
-                    "signature": sig, "severity": sev, "component": None, "run_id": None,
+                    # Never echo message text: the group signature is reported as its SHA-256 and length.
+                    "signature_sha256": hashlib.sha256(sig.encode("utf-8")).hexdigest(),
+                    "signature_chars": len(sig), "severity": sev, "component": None, "run_id": None,
                     "count": 0, "unique_affected": 0, "first_seen_et": None, "last_seen_et": None,
                     "first_seen_raw": ts_raw, "last_seen_raw": ts_raw, "samples": []})
                 g["count"] += 1
@@ -233,7 +239,9 @@ def main(argv: list[str] | None = None) -> int:
                 if len(g["samples"]) < max(1, min(3, args.samples)):
                     red, n = C.redact_text(line)
                     redactions_total += n
-                    g["samples"].append({"location": loc, "text_redacted": red})
+                    # Never echo log text: describe the sample by location, length, and hash only.
+                    g["samples"].append({"location": loc, "chars": len(red),
+                                         "redacted_sha256": hashlib.sha256(red.encode("utf-8")).hexdigest()})
                 if args.component_field and fmt == "jsonl":
                     try:
                         g["component"] = json.loads(line).get(args.component_field)

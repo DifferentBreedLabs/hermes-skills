@@ -2,7 +2,11 @@
 """static_chart.py — deterministic static charts from saved tables only.
 
 Draws line, step, bar-grouped, bar-stacked, dot-whisker, box, strip, ecdf, or
-facets charts into new SVG files (Tier 0) and, when Tier 1 is available or
+facets charts into new SVG files. A step chart is a post-step: the value is
+held horizontally until the next x position, then changes vertically. A
+facets chart draws one small-multiples panel per distinct value of --facet
+(required for --type facets), in first-appearance order, with shared y scale
+and shared x positions; --facet with any other type is a usage error (Tier 0) and, when Tier 1 is available or
 requested, PNG. Mandatory title, subtitle with N and exclusions, axis labels
 with units, legend, cap lines, and the footer
 `source: <path> (sha256:<first12>) | script: <name> | generated: <time>`.
@@ -25,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import math
 import json
 import os
 import sys
@@ -66,14 +71,25 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
-        deny_patterns = json.loads(open(DENYLIST, "rb").read().decode("utf-8"))["patterns"]
-    except (OSError, ValueError):
-        deny_patterns = []
+        deny_patterns = C.load_denylist(DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
     if C.denylist_matches(args.table, deny_patterns) or not os.path.isfile(args.table):
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="table refused", exit_code=6))
         return 6
     if not os.path.isfile(args.meta):
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="metadata sidecar missing", exit_code=2))
+        return 2
+    if args.type == "facets" and not args.facet:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error="usage: --type facets requires --facet <col>", exit_code=2))
+        return 2
+    if args.facet and args.type != "facets":
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error="usage: --facet is only valid with --type facets", exit_code=2))
         return 2
     meta = json.loads(open(args.meta, "rb").read().decode("utf-8"))
     if meta.get("source_sha256") != C.sha256_file(args.table):
@@ -82,11 +98,18 @@ def main(argv: list[str] | None = None) -> int:
 
     rows, _ = load_table(args.table, {"", "NULL"})
     ys = []
+    facet_of = []
+    if args.type == "facets" and (not rows or args.facet not in rows[0]):
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"facet column not found: {args.facet}", exit_code=3))
+        return 3
     for r in rows:
         try:
-            ys.append(float(r[args.y]))
+            yv = float(r[args.y])
         except (KeyError, TypeError, ValueError):
             continue
+        ys.append(yv)
+        facet_of.append("" if r.get(args.facet) is None else str(r.get(args.facet)))
     n_valid = len(ys)
     exclusions = len(rows) - n_valid
     unit = (meta.get("columns", {}) or {}).get(args.y, {}).get("unit", "") if isinstance(meta.get("columns"), dict) else ""
@@ -108,8 +131,15 @@ def main(argv: list[str] | None = None) -> int:
         span = (ymax - ymin) or 1.0
         return MARGIN["t"] + plot_h * (1.0 - (v - ymin) / span)
 
-    if args.type in ("line", "step"):
+    if args.type == "line":
         pts = [(sx(i, n_valid), sy(v)) for i, v in enumerate(ys)]
+        body.append(S.polyline(pts, "#1f77b4"))
+    elif args.type == "step":
+        pts = []
+        for i, v in enumerate(ys):
+            if pts:
+                pts.append((sx(i, n_valid), pts[-1][1]))  # vertical rise/drop at the new x
+            pts.append((sx(i, n_valid), sy(v)))
         body.append(S.polyline(pts, "#1f77b4"))
     elif args.type in ("bar-grouped", "bar-stacked"):
         for i, v in enumerate(ys):
@@ -131,7 +161,38 @@ def main(argv: list[str] | None = None) -> int:
         pts = [(sx(i, len(sv)), sy((i + 1) / len(sv))) for i in range(len(sv))]
         body.append(S.polyline(pts, "#756bb1"))
     elif args.type == "facets":
-        body.append(S.text(MARGIN["l"], MARGIN["t"], "facets: one panel per stratum (small multiples)", 11))
+        levels: list[str] = []
+        for f in facet_of:
+            if f not in levels:
+                levels.append(f)
+        k = len(levels)
+        cols = max(1, math.ceil(math.sqrt(k)))
+        nrows = max(1, math.ceil(k / cols))
+        gap_x, gap_y = 24.0, 26.0
+        cell_w = (plot_w - gap_x * (cols - 1)) / cols
+        cell_h = (plot_h - gap_y * (nrows - 1)) / nrows
+        inner_l, inner_b = 6.0, 6.0
+        span = (ymax - ymin) or 1.0
+        for j, lev in enumerate(levels):
+            cx0 = MARGIN["l"] + (j % cols) * (cell_w + gap_x)
+            cy0 = MARGIN["t"] + (j // cols) * (cell_h + gap_y)
+            top, bottom = cy0 + 14.0, cy0 + cell_h - inner_b
+            left, right = cx0 + inner_l, cx0 + cell_w
+            body.append(S.line(left, top, left, bottom, "#999", 0.8))
+            body.append(S.line(left, bottom, right, bottom, "#999", 0.8))
+            label = lev if lev != "" else "(missing)"
+            body.append(S.text(left, cy0 + 10.0, f"{args.facet}={label}", 9))
+            pts = []
+            for i, (v, f) in enumerate(zip(ys, facet_of)):
+                if f != lev:
+                    continue
+                px = left + (right - left) * (i + 0.5) / max(1, n_valid)
+                py = top + (bottom - top) * (1.0 - (v - ymin) / span)
+                pts.append((px, py))
+            if len(pts) > 1:
+                body.append(S.polyline(pts, "#1f77b4"))
+            for px, py in pts:
+                body.append(S.circle(px, py, 2.0, "#1f77b4"))
 
     for cap in args.cap_line:
         val, _, label = cap.partition(":")
@@ -168,7 +229,26 @@ def main(argv: list[str] | None = None) -> int:
                 matplotlib.use("Agg")
                 import matplotlib.pyplot as plt  # noqa: PLC0415
                 fig, ax = plt.subplots(figsize=(W / 100, H / 100), dpi=args.dpi)
-                ax.plot(range(n_valid), ys)
+                if args.type == "step":
+                    ax.step(range(n_valid), ys, where="post")
+                elif args.type == "facets":
+                    levels = list(dict.fromkeys(facet_of))
+                    cols = max(1, math.ceil(math.sqrt(len(levels))))
+                    nrows = max(1, math.ceil(len(levels) / cols))
+                    plt.close(fig)
+                    fig, axes = plt.subplots(nrows, cols, figsize=(W / 100, H / 100), dpi=args.dpi,
+                                             sharey=True, squeeze=False)
+                    flat = [a for row_ax in axes for a in row_ax]
+                    for ax_j, lev in zip(flat, levels):
+                        xs = [i for i, f in enumerate(facet_of) if f == lev]
+                        ax_j.plot(xs, [ys[i] for i in xs], marker="o", linestyle="-")
+                        ax_j.set_xlim(-0.5, max(0.5, n_valid - 0.5))
+                        ax_j.set_title(f"{args.facet}={lev if lev != '' else '(missing)'}", fontsize=8)
+                    for ax_j in flat[len(levels):]:
+                        ax_j.set_visible(False)
+                    fig.suptitle(args.title)
+                else:
+                    ax.plot(range(n_valid), ys)
                 ax.set_title(args.title)
                 fig.savefig(os.path.join(args.out_dir, f"{args.name}.png"), dpi=args.dpi)
                 plt.close(fig)
@@ -177,7 +257,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             fallback = "png not requested by engine"
 
+    facet_fields = {}
+    if args.type == "facets":
+        facet_fields = {"facet_column": args.facet,
+                        "facet_levels": list(dict.fromkeys(facet_of))}
+    if args.type == "step":
+        facet_fields = {"step_mode": "post"}
     receipt = C.make_receipt(SKILL, STAGE, svg=svg_path, png=png_path, engine=engine_used,
+                             **facet_fields,
                              fallback=fallback, chart_type=args.type, n_valid=n_valid,
                              exclusions=exclusions, generated_at=args.generated_at,
                              exit_code=0, status="completed")

@@ -66,6 +66,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 - Receipt carries backup path, backup_n, orig_bytes, new_bytes, new_lines,
   new_sha256, entry_sha256, prefix_check, and forensic_copy.
 
+- Fail closed: if `references/denylist.json` is missing, unreadable, not valid
+  JSON, has no `patterns` key, or `patterns` is not a list of non-empty
+  strings, every script of this skill prints a JSON error receipt with
+  exit_code 2 and exits 2 before opening any input; it never falls back to
+  an empty denylist.
+
 ## Procedure
 
 1. Prepare the entry file with a dated ET first line.

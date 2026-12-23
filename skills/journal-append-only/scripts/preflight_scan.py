@@ -105,7 +105,13 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
-        denylist = load_json(args.denylist or DEFAULT_DENYLIST)
+        deny_patterns = C.load_denylist(args.denylist or DEFAULT_DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
+    try:
         rules_path = args.rules or DEFAULT_RULES[args.profile]
         rules_doc = load_json(rules_path)
         rules = rules_doc["rules"]
@@ -119,7 +125,6 @@ def main(argv: list[str] | None = None) -> int:
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error=str(exc), exit_code=1))
         return 1
 
-    deny_patterns = denylist["patterns"]
     hits: list[dict] = []
     allowlisted: list[dict] = []
     denylisted_skipped: list[str] = []

@@ -65,6 +65,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 - The seal receipt carries `sums_sha256`, the SHA-256 of the `SHA256SUMS`
   file itself, which the handoff report must record.
 
+- Fail closed: if `references/denylist.json` is missing, unreadable, not valid
+  JSON, has no `patterns` key, or `patterns` is not a list of non-empty
+  strings, every script of this skill prints a JSON error receipt with
+  exit_code 2 and exits 2 before opening any input; it never falls back to
+  an empty denylist.
+
 ## Procedure
 
 1. Seal with `seal_bundle.py`; it writes the companion manifests first, then

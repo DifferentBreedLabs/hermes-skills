@@ -5,7 +5,9 @@ Checks: AST_PARSE (ast.parse, never py_compile), RUFF (UNCHECKED when the
 optional linter is absent), BASH_SYNTAX, NO_PYCACHE, NO_ELF_BINARIES,
 NO_PREBUILT_REUSE, NO_EMPTY_SCRATCH, TREE_SAFETY, SECRET_SCAN (reusing
 the bundled secret-scan rule set in references/, not a second
-regex list),
+regex list), DENYLIST_ENFORCED (references/denylist.json patterns are matched
+against every bundle file, extra file, and tarball path before any byte is
+read; a match is never opened and makes the pre-flight FAIL),
 FORBIDDEN_CHANNEL_SCAN, SECRET_MODE_0600, TARBALL_SAFETY.
 
 Never prints a matched secret value; reports only file path, line, rule name.
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import json
 import os
 import re
@@ -54,10 +57,52 @@ SCRATCH_PAT = re.compile(r"(?:^|/)(?:_tmp\d*|\.pytest_cache|\.mypy_cache)$")
 PREBUILT_REUSE = re.compile(r"if not os\.path\.exists\(exe\)")
 
 
+class RuleSetError(Exception):
+    """A rule file is missing, unreadable, or malformed: the pre-flight fails closed."""
+
+
+def _load_json(path: str):
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise RuleSetError(f"{os.path.basename(path)} unreadable: {exc.__class__.__name__}") from exc
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise RuleSetError(f"{os.path.basename(path)} is not valid UTF-8 JSON") from exc
+
+
 def load_rules(rules_dir: str):
-    deny = json.loads(open(os.path.join(rules_dir, "denylist.json"), "rb").read().decode("utf-8"))["patterns"]
-    rules = json.loads(open(os.path.join(rules_dir, "rules_internal_backup.json"), "rb").read().decode("utf-8"))["rules"]
-    return deny, rules
+    """Return (deny_patterns, rules); raise RuleSetError on any problem (fail closed)."""
+    doc = _load_json(os.path.join(rules_dir, "denylist.json"))
+    if not isinstance(doc, dict) or "patterns" not in doc:
+        raise RuleSetError("denylist.json has no 'patterns' key")
+    deny = doc["patterns"]
+    if not isinstance(deny, list) or not all(isinstance(x, str) and x for x in deny):
+        raise RuleSetError("denylist.json 'patterns' is not a list of non-empty strings")
+    rdoc = _load_json(os.path.join(rules_dir, "rules_internal_backup.json"))
+    if not isinstance(rdoc, dict) or not isinstance(rdoc.get("rules"), list):
+        raise RuleSetError("rules_internal_backup.json has no 'rules' list")
+    return list(deny), rdoc["rules"]
+
+
+def denylist_matches(paths: list[str], patterns: list[str]) -> str | None:
+    """Return the denylist pattern matching any of paths, or None.
+
+    Same matching as the other skills: the full path, the normalized path, the
+    basename, and the path with a leading './', each tested with fnmatch.
+    Checked BEFORE any bytes of the file are read.
+    """
+    cands: set[str] = set()
+    for path in paths:
+        norm = os.path.normpath(path)
+        cands |= {path, norm, os.path.basename(norm), "./" + norm}
+    for pat in patterns:
+        for cand in cands:
+            if fnmatch.fnmatch(cand, pat) or fnmatch.fnmatch(cand, pat.rstrip("/")):
+                return pat
+    return None
 
 
 def scan_text(text: str, rules) -> list[dict]:
@@ -85,8 +130,11 @@ def main(argv: list[str] | None = None) -> int:
     rules_dir = args.rules_dir or DEFAULT_RULES_DIR
     try:
         deny_patterns, rules = load_rules(rules_dir)
-    except (OSError, ValueError) as exc:
-        sys.stderr.write(f"rule set unreadable: {exc}\n")
+    except RuleSetError as exc:
+        sys.stdout.write(json.dumps({"skill": SKILL, "stage": STAGE, "bundle_root": root,
+                                     "status": "error", "passed": False,
+                                     "error": f"rule set unavailable, refusing to continue: {exc}",
+                                     "exit_code": 2}, sort_keys=True, indent=2, ensure_ascii=False) + "\n")
         return 2
 
     checks: dict[str, dict] = {}
@@ -97,6 +145,11 @@ def main(argv: list[str] | None = None) -> int:
     py_files, sh_files, text_files = [], [], []
     pycache, pyc, elf, empty_scratch, tree_unsafe, prebuilt = [], [], [], [], [], []
     secret_hits, channel_hits = [], []
+    denied: list[dict] = []
+    denied_full: set[str] = set()
+
+    def denied_by(full: str, rel: str) -> str | None:
+        return denylist_matches([rel, full], deny_patterns)
 
     for dirpath, dirs, files in os.walk(root):
         dirs.sort()
@@ -107,6 +160,19 @@ def main(argv: list[str] | None = None) -> int:
         for name in sorted(files):
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root)
+            pat = denied_by(full, rel)
+            if pat:
+                denied.append({"path": rel, "pattern": pat})
+                denied_full.add(full)
+                if name == "__pycache__" or dirpath.endswith("__pycache__"):
+                    pycache.append(rel)
+                if name.endswith((".pyc", ".pyo")):
+                    pyc.append(rel)
+                if os.path.islink(full):
+                    real = os.path.realpath(full)
+                    if not (real == root or real.startswith(root + os.sep)):
+                        tree_unsafe.append(rel)
+                continue  # denylisted: never opened, never read, never scanned
             if name == "__pycache__" or dirpath.endswith("__pycache__"):
                 pycache.append(rel)
             if name.endswith((".pyc", ".pyo")):
@@ -168,7 +234,17 @@ def main(argv: list[str] | None = None) -> int:
     record("NO_EMPTY_SCRATCH", "FAIL" if empty_scratch else "PASS", len(empty_scratch), empty_scratch)
     record("TREE_SAFETY", "FAIL" if tree_unsafe else "PASS", len(tree_unsafe), tree_unsafe)
 
-    scan_targets = text_files + [os.path.abspath(f) for f in args.extra_file if os.path.isfile(f)]
+    extra_files = []
+    for f in args.extra_file:
+        full = os.path.abspath(f)
+        pat = denylist_matches([f, full], deny_patterns)
+        if pat:
+            denied.append({"path": f, "pattern": pat})
+            denied_full.add(full)
+            continue
+        if os.path.isfile(full):
+            extra_files.append(full)
+    scan_targets = text_files + extra_files
     for full in scan_targets:
         try:
             text = open(full, "rb").read().decode("utf-8", errors="replace")
@@ -184,6 +260,15 @@ def main(argv: list[str] | None = None) -> int:
             if FORBIDDEN_IMPORT.search(line):
                 channel_hits.append({"rule_name": "FORBIDDEN_IMPORT", "path": rel, "line": lineno})
     record("SECRET_SCAN", "FAIL" if secret_hits else "PASS", len(secret_hits), secret_hits)
+    if args.check_tarball and denylist_matches([args.check_tarball, os.path.abspath(args.check_tarball)], deny_patterns):
+        denied.append({"path": args.check_tarball, "pattern": denylist_matches([args.check_tarball], deny_patterns)})
+        record("TARBALL_SAFETY", "UNCHECKED", 0, ["denylisted tarball not opened"])
+        tarball_denied = True
+    else:
+        tarball_denied = False
+    denied.sort(key=lambda d: d["path"])
+    record("DENYLIST_ENFORCED", "FAIL" if denied else "PASS", len(denied),
+           [dict(d, action="not opened; remove it from the bundle before sealing") for d in denied])
     record("FORBIDDEN_CHANNEL_SCAN", "FAIL" if channel_hits else "PASS", len(channel_hits), channel_hits)
 
     mode_bad = []
@@ -198,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     record("SECRET_MODE_0600", "FAIL" if mode_bad else "PASS", len(mode_bad), mode_bad)
 
     tar_bad = []
-    if args.check_tarball:
+    if args.check_tarball and not tarball_denied:
         with tarfile.open(args.check_tarball) as tf:
             for member in tf.getmembers():
                 if member.issym() or member.islnk():
@@ -209,8 +294,9 @@ def main(argv: list[str] | None = None) -> int:
                     tar_bad.append({"name": member.name, "reason": "setuid/setgid"})
                 if member.name.startswith("/") or ".." in member.name.split("/"):
                     tar_bad.append({"name": member.name, "reason": "escaping path"})
-    record("TARBALL_SAFETY", "FAIL" if tar_bad else ("PASS" if args.check_tarball else "UNCHECKED"),
-           len(tar_bad), tar_bad)
+    if not tarball_denied:
+        record("TARBALL_SAFETY", "FAIL" if tar_bad else ("PASS" if args.check_tarball else "UNCHECKED"),
+               len(tar_bad), tar_bad)
 
     passed = all(c["status"] != "FAIL" for c in checks.values())
     report = {"skill": SKILL, "stage": STAGE, "bundle_root": root,

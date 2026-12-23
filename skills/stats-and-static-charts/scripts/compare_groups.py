@@ -136,9 +136,12 @@ def main(argv: list[str] | None = None) -> int:
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="resamples B must be >= 2000", exit_code=2))
         return 2
     try:
-        deny_patterns = json.loads(open(DENYLIST, "rb").read().decode("utf-8"))["patterns"]
-    except (OSError, ValueError):
-        deny_patterns = []
+        deny_patterns = C.load_denylist(DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
     if C.denylist_matches(args.table, deny_patterns) or not os.path.isfile(args.table):
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="table refused", exit_code=6))
         return 6

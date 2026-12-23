@@ -72,6 +72,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 - Chart footer: `source: <path> (sha256:<first12>) | script: <name> |
   generated: <time>`; coordinates rounded to 3 decimals for determinism.
 
+- Fail closed: if `references/denylist.json` is missing, unreadable, not valid
+  JSON, has no `patterns` key, or `patterns` is not a list of non-empty
+  strings, every script of this skill prints a JSON error receipt with
+  exit_code 2 and exits 2 before opening any input; it never falls back to
+  an empty denylist.
+
 ## Procedure
 
 1. Write the table and its metadata sidecar (source_sha256, row_count, units).
@@ -79,6 +85,14 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 3. Run `compare_groups.py` with a fixed seed and B >= 2000.
 4. Render charts with `static_chart.py`, then seal the output folder with
    `data-checksum-seal`.
+
+- `static_chart.py --type step` draws a post-step chart: each value is held
+  horizontally until the next x position and then changes vertically.
+- `static_chart.py --type facets` requires `--facet <col>` and draws one
+  small-multiples panel per distinct facet value (first-appearance order,
+  shared y scale, shared x positions). `--type facets` without `--facet`, or
+  `--facet` with any other type, is a usage error (exit 2); an unknown facet
+  column exits 3.
 
 ## Pitfalls
 

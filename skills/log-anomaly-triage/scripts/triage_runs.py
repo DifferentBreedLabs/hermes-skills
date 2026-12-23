@@ -50,9 +50,12 @@ def main(argv: list[str] | None = None) -> int:
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="run dir missing", exit_code=6))
         return 6
     try:
-        deny_patterns = json.loads(open(DENYLIST, "rb").read().decode("utf-8"))["patterns"]
-    except (OSError, ValueError):
-        deny_patterns = []
+        deny_patterns = C.load_denylist(DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
 
     hard: dict[str, dict] = {}
     run_ids: list[str] = []
@@ -101,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 sha, _, rel = line.partition("  ")
                 full = os.path.join(run_dir, rel)
+                if C.denylist_matches(rel, deny_patterns):
+                    continue  # never open a denylisted file, not even to hash it
                 if not os.path.isfile(full) or C.sha256_file(full) != sha:
                     add_hard("CHECKSUM_MISMATCH", rel)
 

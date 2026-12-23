@@ -176,6 +176,36 @@ def denylist_matches(path: str, patterns: list[str]) -> str | None:
     return None
 
 
+class DenylistError(SkillError):
+    """The denylist file is missing, unreadable, or malformed: callers fail closed."""
+    exit_code = 2
+
+
+def load_denylist(path: str) -> list[str]:
+    """Load denylist patterns and fail closed on any problem.
+
+    Raises DenylistError when the file is missing, unreadable, not UTF-8, not
+    valid JSON, not a JSON object, lacks a "patterns" key, or "patterns" is not
+    a list of strings. Callers must refuse to continue (non-zero exit) instead
+    of falling back to an empty denylist.
+    """
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise DenylistError(f"denylist unreadable: {exc.__class__.__name__}") from exc
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise DenylistError("denylist is not valid UTF-8 JSON") from exc
+    if not isinstance(doc, dict) or "patterns" not in doc:
+        raise DenylistError("denylist has no 'patterns' key")
+    pats = doc["patterns"]
+    if not isinstance(pats, list) or not all(isinstance(x, str) and x for x in pats):
+        raise DenylistError("denylist 'patterns' is not a list of non-empty strings")
+    return list(pats)
+
+
 # ---------------------------------------------------------------------------
 # Redaction (no secret value is ever echoed)
 # ---------------------------------------------------------------------------
