@@ -1,0 +1,89 @@
+---
+name: data-checksum-seal
+description: Seal folders with SHA-256 sums and verify copies.
+version: 0.1.0
+author: "Different Breed Labs"
+license: Apache-2.0
+platforms: [linux]
+metadata:
+  hermes:
+    category: data-analysis
+    tags: [integrity, sha256, sealing, verification, read-only]
+    related_skills: [data-stream-inspect]
+---
+
+# Data Checksum Seal Skill
+
+Seals a folder of finished outputs with a `SHA256SUMS` manifest plus a
+companion byte and line-count manifest, verifies a sealed folder for changes,
+and proves a destination copy identical to its source. It only checks; it never
+moves, copies, transfers, repairs, or regenerates files between hosts.
+
+## When to Use
+
+- When a folder of finished outputs must be sealed with a `SHA256SUMS` file.
+- When a sealed folder must be checked for changes.
+- When a copy or mirror must be proven identical before anyone calls it safe.
+- When exact byte counts and line counts must be recorded for a handoff.
+
+### When NOT to Use
+
+- To move, copy, or transfer files between hosts (this skill only checks).
+- To repair or rewrite an existing `SHA256SUMS` in place; revisions go into a
+  new `_r2` folder or a new sums name.
+- To open or hash denylisted secret files.
+- To decide whether content is safe to publish (this skill only seals and verifies).
+
+## Read-Only Default
+
+Inputs are opened read-only. Every output is a brand-new file written by the
+`.tmp` plus atomic no-clobber rule; an existing `SHA256SUMS` or manifest is
+never overwritten (exit 4). Denylisted files are refused by path before any
+bytes are read (exit 6 unless explicitly excluded).
+
+## Prerequisites
+
+- Python 3.14 standard library only (`hashlib`, `os`, `json`, `argparse`).
+- GNU coreutils `sha256sum`, `stat`, `wc`, `cmp`, `cp` for cross-checks only.
+
+## How to Run
+
+```
+PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/seal_bundle.py" --bundle <dir> [--sums-name SHA256SUMS] [--exclude <glob>]... [--exclude-file <path>] [--line-count-ext .md,.txt,.jsonl,.csv,.tsv,.json,.log] [--cross-check] [--receipt-dir <dir>] [--dry-run]
+PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/verify_bundle.py" --bundle <dir> [--sums-name SHA256SUMS] [--manifest <json>] [--expect-sums-sha256 <hex>] [--allow-unlisted] [--receipt-dir <dir>]
+PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/copy_verify.py" --source <dir> --destination <dir> [--sums-name SHA256SUMS] [--receipt-dir <dir>]
+```
+
+## Quick Reference
+
+- Exit 0 sealed / verified / copy verified; 1 internal; 2 usage; 3 verification
+  failure (HASH_MISMATCH, MISSING, BYTE_COUNT_MISMATCH, LINE_COUNT_MISMATCH,
+  unlisted file, or sums hash different from expectation); 4 no-clobber;
+  6 refused (missing bundle or denylisted file present).
+- `SHA256SUMS` lines are `<64-hex>  <relative-path>`, two spaces, LF endings,
+  `LC_ALL=C` sorted by path, never listing itself. Paths are always relative.
+- The seal receipt carries `sums_sha256`, the SHA-256 of the `SHA256SUMS`
+  file itself, which the handoff report must record.
+
+## Procedure
+
+1. Seal with `seal_bundle.py`; it writes the companion manifests first, then
+   `SHA256SUMS` over every file including the manifests.
+2. Verify with `verify_bundle.py`; expect `N/N OK`.
+3. After any copy, run `copy_verify.py`; both byte sizes and `sha256sum -c`
+   must pass on the destination.
+
+## Pitfalls
+
+- Never overwrite a sealed file or `SHA256SUMS` in place.
+- A file name containing a newline, carriage return, or backslash is refused.
+- Regenerable scratch folders must be declared with `--exclude` or stay outside.
+- Byte size alone is not enough; a same-size different-content copy fails.
+
+## Verification
+
+- Seal a three-file bundle: exit 0, `sha256sum -c` prints OK lines, sums does
+  not list itself, all paths relative.
+- Toggle one byte: verify exit 3 with HASH_MISMATCH. Add an unlisted file:
+  exit 3 unless `--allow-unlisted`.
+- `--dry-run` writes nothing; folder listing unchanged.
