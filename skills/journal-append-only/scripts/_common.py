@@ -9,8 +9,8 @@ Helpers provided:
 - secret redaction for sample output (redact_text)
 
 This module is copied identically into every data-analysis skill folder so each
-installed skill is self-contained. All six copies must share one SHA-256.
-Python 3.14 standard library only. Bytecode writing must be disabled
+installed skill is self-contained. All five copies in this repository must share one SHA-256.
+Python 3.11+ standard library only. Bytecode writing must be disabled
 (PYTHONDONTWRITEBYTECODE=1 and python3 -B).
 """
 
@@ -262,3 +262,15 @@ def make_receipt(skill: str, stage: str, **fields) -> dict:
 
 def run_exit(exc: SkillError) -> int:
     return exc.exit_code
+
+
+def has_symlink_in_relpath(root: str, rel: str) -> bool:
+    """Return True if any path component from root to rel is a symbolic link."""
+    cur = root
+    for part in rel.replace("\\", "/").split("/"):
+        if not part or part == ".":
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return True
+    return False

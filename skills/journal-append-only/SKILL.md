@@ -43,24 +43,25 @@ the shared scanner rule set before it is written. A log listed in a
 
 ## Prerequisites
 
-- Python 3.14 standard library plus GNU `cp -n`, `cmp -n`, and `stat`.
+- Python 3.11 or newer standard library plus GNU `cp -n`, `cmp -n`, and `stat`.
 - The bundled secret-scan rule set in `references/` and the bundled scanner
   `scripts/preflight_scan.py` for the entry scan.
 
 ## How to Run
 
 ```
-PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/journal_append.py" --log <path> --entry-file <path> [--backup-dir <dir>] [--profile internal-backup|public-publish] [--skip-scan --scan-receipt <path>] [--receipt-dir <dir>] [--dry-run]
+PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/journal_append.py" --log <path> --entry-file <path> [--backup-dir <dir>] [--profile internal-backup|public-publish] [--receipt-dir <dir>] [--dry-run]
 PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scripts/journal_check.py" --log <path> --backup <path> [--receipt-dir <dir>]
 ```
 
 ## Quick Reference
 
 - Exit 0 appended and prefix check passed; 1 internal; 2 usage, undated entry,
-  or scan skipped without a matching receipt; 3 prefix mismatch (forensic
-  copy created, backups preserved, escalation required); 4 backup exists;
-  5 log did not grow; 6 refused. Scanner exit codes 2/3 pass through with
-  `stage: "entry_scan"` noted so the caller can tell them apart.
+  or unusable denylist; 3 prefix mismatch (forensic copy created, backups
+  preserved, escalation required); 4 backup or receipt exists (checked before
+  mutation); 5 log did not grow; 6 refused (missing/denylisted log, denylisted
+  entry, or sealed log). Scanner exit codes 2/3 pass through with
+  `stage: "append"` and `stage_note: "entry_scan"` so the caller can tell them apart.
 - Entry first line must carry a dated ET header such as
   `2026-12-22 11:20 AM ET (UTC-5)`.
 - Receipt carries backup path, backup_n, orig_bytes, new_bytes, new_lines,

@@ -4,7 +4,7 @@
 Checks that a journal begins with the exact bytes of a named backup (cmp -n)
 and reports the byte size, line count, and SHA-256 of both files.
 
-Exit codes: 0 prefix preserved | 1 internal | 2 usage | 3 mismatch |
+Exit codes: 0 prefix preserved | 1 internal | 2 usage/unusable denylist | 3 mismatch |
 6 refused.
 
 Invoke: PYTHONDONTWRITEBYTECODE=1 python3 -B journal_check.py --log <path>
@@ -20,10 +20,13 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _common as C  # noqa: E402
+import _common as C
 
 SKILL = "journal-append-only"
 STAGE = "check"
+HERE = os.path.dirname(os.path.abspath(__file__))
+DENYLIST = os.path.join(HERE, "..", "references", "denylist.json")
+SUBPROCESS_TIMEOUT_S = 120
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,15 +37,37 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     log, backup = os.path.abspath(args.log), os.path.abspath(args.backup)
+    try:
+        deny_patterns = C.load_denylist(DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
+    if any(C.denylist_matches(p, deny_patterns) for p in (args.log, log, args.backup, backup)):
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="log or backup is denylisted", exit_code=6))
+        return 6
+
     if not os.path.isfile(log) or not os.path.isfile(backup):
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="log or backup missing", exit_code=6))
         return 6
 
     orig_bytes = os.path.getsize(backup)
-    prefix_ok = subprocess.run(["cmp", "-n", str(orig_bytes), backup, log],
-                               capture_output=True).returncode == 0
+    try:
+        prefix_ok = (
+            orig_bytes == 0
+            or subprocess.run(
+                ["cmp", "-n", str(orig_bytes), backup, log],
+                capture_output=True,
+                check=False,
+                timeout=SUBPROCESS_TIMEOUT_S,
+            ).returncode == 0
+        )
+    except subprocess.TimeoutExpired:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="cmp -n timed out", exit_code=1))
+        return 1
 
-    def line_count(p):
+    def line_count(p: str) -> int:
         with open(p, "rb") as fh:
             return sum(1 for _ in fh)
 
@@ -61,8 +86,10 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"usage error: --receipt-dir is not a directory: {args.receipt_dir}\n")
             return 2
         os.makedirs(args.receipt_dir, exist_ok=True)
-        C.write_new_text(os.path.join(args.receipt_dir, f"{SKILL}_{stamp}_check.receipt.json"),
-                         json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False) + "\n")
+        C.write_new_text(
+            os.path.join(args.receipt_dir, f"{SKILL}_{stamp}_check.receipt.json"),
+            json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
+        )
     return receipt["exit_code"]
 
 

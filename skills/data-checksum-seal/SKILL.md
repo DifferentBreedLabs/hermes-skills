@@ -38,12 +38,13 @@ moves, copies, transfers, repairs, or regenerates files between hosts.
 
 Inputs are opened read-only. Every output is a brand-new file written by the
 `.tmp` plus atomic no-clobber rule; an existing `SHA256SUMS` or manifest is
-never overwritten (exit 4). Denylisted files are refused by path before any
-bytes are read (exit 6 unless explicitly excluded).
+never overwritten (exit 4). Denylisted files (including CLI-supplied `--sums-name`, `--manifest`, and
+`--exclude-file` paths) are refused by path before any bytes are read
+(exit 6 unless explicitly excluded during sealing).
 
 ## Prerequisites
 
-- Python 3.14 standard library only (`hashlib`, `os`, `json`, `argparse`).
+- Python 3.11 or newer, standard library only (`hashlib`, `os`, `json`, `argparse`).
 - GNU coreutils `sha256sum`, `stat`, `wc`, `cmp`, `cp` for cross-checks only.
 
 ## How to Run
@@ -56,10 +57,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 
 ## Quick Reference
 
-- Exit 0 sealed / verified / copy verified; 1 internal; 2 usage; 3 verification
+- Exit 0 sealed / verified / copy verified; 1 internal; 2 usage, malformed
+  manifest, symbolic link during sealing, or unusable denylist; 3 verification
   failure (HASH_MISMATCH, MISSING, BYTE_COUNT_MISMATCH, LINE_COUNT_MISMATCH,
-  unlisted file, or sums hash different from expectation); 4 no-clobber;
-  6 refused (missing bundle or denylisted file present).
+  SYMLINK_REFUSED, unlisted file, source/destination mismatch, or sums hash
+  different from expectation); 4 no-clobber; 6 refused (missing bundle or
+  denylisted file present).
 - `SHA256SUMS` lines are `<64-hex>  <relative-path>`, two spaces, LF endings,
   `LC_ALL=C` sorted by path, never listing itself. Paths are always relative.
 - The seal receipt carries `sums_sha256`, the SHA-256 of the `SHA256SUMS`
@@ -84,7 +87,9 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 - Never overwrite a sealed file or `SHA256SUMS` in place.
 - A file name containing a newline, carriage return, or backslash is refused.
 - Regenerable scratch folders must be declared with `--exclude` or stay outside.
-- Byte size alone is not enough; a same-size different-content copy fails.
+- Byte size alone is not enough; `copy_verify.py` verifies both source and
+  destination against `SHA256SUMS`, rejects unlisted destination files, and
+  refuses symbolic links.
 
 ## Verification
 
