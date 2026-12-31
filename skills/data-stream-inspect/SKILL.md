@@ -55,9 +55,11 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 
 ## Quick Reference
 
-- Exit 0 inspected or schema valid; 1 internal; 2 usage or unreadable schema;
-  3 schema invalid, malformed records, or drift; 4 no-clobber; 5 missing
-  pyarrow; 6 refused input.
+- Exit 0 inspected or schema valid; 1 internal; 2 usage, unreadable schema,
+  or unreadable baseline; 3 schema invalid, malformed records, or drift;
+  4 no-clobber; 5 missing pyarrow; 6 refused input, including a `--schema` or
+  `--baseline` file that is denylisted or is a symbolic link to a denylisted
+  file (checked before the file is opened).
 - Observed fields carry the `obs_` prefix. NA sentinels default to the empty
   string and `NULL`, configurable with `--na`. Missing values are counted,
   never dropped.

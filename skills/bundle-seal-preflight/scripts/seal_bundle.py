@@ -19,6 +19,7 @@ Invoke: PYTHONDONTWRITEBYTECODE=1 python3 -B seal_bundle.py
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import subprocess
@@ -28,6 +29,43 @@ SKILL = "bundle-seal-preflight"
 STAGE = "seal"
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREFLIGHT = os.path.join(HERE, "preflight_hygiene.py")
+DENYLIST = os.path.join(HERE, "..", "references", "denylist.json")
+SUBPROCESS_TIMEOUT_S = 120
+
+
+class RuleSetError(Exception):
+    """The denylist is missing, unreadable, or malformed: sealing fails closed."""
+
+
+def load_deny_patterns(path: str) -> list[str]:
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise RuleSetError(f"denylist.json unreadable: {exc.__class__.__name__}") from exc
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise RuleSetError("denylist.json is not valid UTF-8 JSON") from exc
+    if not isinstance(doc, dict) or "patterns" not in doc:
+        raise RuleSetError("denylist.json has no 'patterns' key")
+    pats = doc["patterns"]
+    if not isinstance(pats, list) or not all(isinstance(x, str) and x for x in pats):
+        raise RuleSetError("denylist.json 'patterns' is not a list of non-empty strings")
+    return list(pats)
+
+
+def denylist_matches(paths: list[str], patterns: list[str]) -> str | None:
+    """Same matching as preflight_hygiene.denylist_matches, plus resolved paths."""
+    cands: set[str] = set()
+    for path in paths:
+        norm = os.path.normpath(path)
+        cands |= {path, norm, os.path.basename(norm), "./" + norm}
+    for pat in patterns:
+        for cand in cands:
+            if fnmatch.fnmatch(cand, pat) or fnmatch.fnmatch(cand, pat.rstrip("/")):
+                return pat
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,14 +87,32 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     manifest_path = os.path.join(root, args.manifest_name)
+    try:
+        deny_patterns = load_deny_patterns(DENYLIST)
+    except RuleSetError as exc:
+        print(json.dumps({"skill": SKILL, "stage": STAGE, "status": "error",
+                          "error": f"rule set unavailable, refusing to continue: {exc}",
+                          "exit_code": 2}, sort_keys=True))
+        return 2
+    if denylist_matches([args.manifest_name, manifest_path, os.path.realpath(manifest_path)], deny_patterns):
+        print(json.dumps({"skill": SKILL, "stage": STAGE, "status": "error",
+                          "error": "--manifest-name is denylisted; refusing to write it",
+                          "exit_code": 1}, sort_keys=True))
+        return 1
     if os.path.exists(manifest_path):
         print(json.dumps({"skill": SKILL, "stage": STAGE, "status": "error",
                           "error": "manifest already exists; use a new versioned folder",
                           "exit_code": 1}, sort_keys=True))
         return 1
 
-    proc = subprocess.run([sys.executable, "-B", PREFLIGHT, "--bundle-root", root],
-                          capture_output=True, text=True)
+    try:
+        proc = subprocess.run([sys.executable, "-B", PREFLIGHT, "--bundle-root", root],
+                              capture_output=True, text=True, check=False, timeout=SUBPROCESS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        print(json.dumps({"skill": SKILL, "stage": STAGE, "status": "error",
+                          "error": f"pre-flight timed out after {SUBPROCESS_TIMEOUT_S} seconds; nothing sealed",
+                          "exit_code": 1}, sort_keys=True))
+        return 1
     if proc.returncode != 0:
         print(json.dumps({"skill": SKILL, "stage": STAGE, "status": "error",
                           "error": "pre-flight failed; sealing is strictly binary",

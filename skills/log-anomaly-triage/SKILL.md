@@ -58,7 +58,13 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 ## Quick Reference
 
 - Exit 0 clean; 1 internal; 2 usage or invalid threshold file; 3 hard
-  invariant; 4 no-clobber; 6 refused input; 7 operational warnings only.
+  invariant; 4 no-clobber; 6 refused input, including a `--thresholds` file
+  that is denylisted or is a symbolic link to a denylisted file, and, with
+  `--check-sums`, a `SHA256SUMS` that is a symbolic link or resolves to a
+  denylisted file; 7 operational warnings only.
+- `--check-sums` reads text-mode (`<sha256>  <name>`), binary-mode
+  (`<sha256> *<name>`), and `./`-prefixed SHA256SUMS entries. A listed file
+  whose resolved symbolic-link target is denylisted is never opened.
 - Threshold file keys: stall_gap_seconds, latency_p95_baseline_multiple,
   latency_cap_fraction, failure_rate_warn, consecutive_failures_warn,
   retry_storm_count. Unknown keys are refused. Without a file, documented

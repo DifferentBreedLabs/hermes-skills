@@ -28,12 +28,27 @@ import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _common as C  # noqa: E402
+import _common as C
 
 SKILL = "stats-and-static-charts"
 STAGE = "describe"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DENYLIST = os.path.join(HERE, "..", "references", "denylist.json")
+
+
+def cli_path_denylisted(path: str, patterns: list[str]) -> str | None:
+    """Return the denylist pattern matching a CLI-supplied path, or None.
+
+    Keeps every match of denylist_matches on the path as given and on its
+    absolute path, and adds the fully resolved path, so a symbolic link whose
+    target is denylisted is refused too. Checked before any bytes are read.
+    """
+    candidates = [path, os.path.abspath(path), os.path.realpath(path)]
+    for cand in candidates:
+        pat = C.denylist_matches(cand, patterns)
+        if pat:
+            return pat
+    return None
 SCRIPT_PATH = os.path.abspath(__file__)
 
 
@@ -162,11 +177,19 @@ def main(argv: list[str] | None = None) -> int:
     if C.denylist_matches(args.table, deny_patterns) or not os.path.isfile(args.table):
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="table refused", exit_code=6))
         return 6
+    if cli_path_denylisted(args.meta, deny_patterns):
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="--meta file is denylisted", exit_code=6))
+        return 6
     if not os.path.isfile(args.meta):
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="metadata sidecar missing", exit_code=2))
         return 2
 
-    meta = json.loads(open(args.meta, "rb").read().decode("utf-8"))
+    try:
+        meta = json.loads(open(args.meta, "rb").read().decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"unreadable metadata sidecar: {exc.__class__.__name__}", exit_code=2))
+        return 2
     table_sha = C.sha256_file(args.table)
     if meta.get("source_sha256") != table_sha:
         C.emit_json(C.make_receipt(SKILL, STAGE, status="error",

@@ -25,13 +25,14 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _common as C  # noqa: E402
+import _common as C
 
 SKILL = "log-anomaly-triage"
 STAGE = "triage-runs"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DENYLIST = os.path.join(HERE, "..", "references", "denylist.json")
 HARD_MARKERS = ("VOID", "PROFILE_AUDIT_FAILED", "EXIT_WITHOUT_DONE")
+SUMS_LINE_RE = re.compile(r"^[0-9a-fA-F]{64} [ *](.+)$")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
             rel = os.path.relpath(full, run_dir)
             if C.denylist_matches(rel, deny_patterns):
                 continue
+            if os.path.islink(full) and C.denylist_matches(os.path.realpath(full), deny_patterns):
+                continue  # never open a link whose resolved target is denylisted
             if os.path.getsize(full) == 0 and name.endswith((".json", ".jsonl", ".md")):
                 add_hard("ZERO_BYTE_OUTPUT", rel)
             try:
@@ -98,15 +101,46 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check_sums:
         sums = os.path.join(run_dir, "SHA256SUMS")
+        sums_refused = None
+        if os.path.lexists(sums):
+            if any(C.denylist_matches(c, deny_patterns) for c in (sums, os.path.realpath(sums))):
+                sums_refused = "SHA256SUMS is denylisted or resolves to a denylisted file"
+            elif os.path.islink(sums):
+                sums_refused = "SHA256SUMS is a symbolic link"
+        if sums_refused:
+            C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error=sums_refused, exit_code=6))
+            return 6
         if os.path.isfile(sums):
             for line in open(sums, "rb").read().decode("utf-8").splitlines():
                 if not line.strip():
                     continue
-                sha, _, rel = line.partition("  ")
-                full = os.path.join(run_dir, rel)
-                if C.denylist_matches(rel, deny_patterns):
+                sha, sep, rel = line.partition("  ")
+                # The original two-space parse already accepted text-mode entries,
+                # including "./"-prefixed names. Keep it and add binary-mode
+                # ("<sha> *name") entries without dropping any old match.
+                names = [rel]
+                m = SUMS_LINE_RE.match(line)
+                if m:
+                    if not sep:
+                        # Binary-mode line: the old parse left the whole line in sha.
+                        sha = line[:64]
+                    alt = m.group(1)
+                    if alt.startswith("./"):
+                        alt = alt[2:]
+                    if alt not in names:
+                        names.append(alt)
+                if any(C.denylist_matches(n, deny_patterns)
+                       or C.denylist_matches(os.path.join(run_dir, n), deny_patterns)
+                       or C.denylist_matches(os.path.realpath(os.path.join(run_dir, n)), deny_patterns)
+                       for n in names):
                     continue  # never open a denylisted file, not even to hash it
-                if not os.path.isfile(full) or C.sha256_file(full) != sha:
+                verified = False
+                for n in names:
+                    full = os.path.join(run_dir, n)
+                    if os.path.isfile(full) and C.sha256_file(full) == sha:
+                        verified = True
+                        break
+                if not verified:
                     add_hard("CHECKSUM_MISMATCH", rel)
 
     seen = set()

@@ -67,7 +67,18 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
   declare `bundle_sha256: none (unsealed)` explicitly; all five sections stay
   mandatory; the workspace-boundary, secret, and forbidden-channel scans
   still run on partial and blocked runs.
-- Exit 0 gate passed; 1 one or more gate checks failed; 2 invalid CLI args.
+- Exit 0 gate passed; 1 one or more gate checks failed (including a
+  pre-flight that timed out after 120 seconds, reported as
+  `preflight:timeout`); 2 invalid CLI args, a `--policy`,
+  `--command-results-json`, or `--touched-files-json` file that is not
+  readable UTF-8 JSON, or this skill's bundled
+  `references/denylist.json` is missing, unreadable, or malformed (fail
+  closed); 6 refused: `--report`, `--policy`, `--command-results-json`, or
+  `--touched-files-json` is denylisted or is a symbolic link to a denylisted
+  file (checked before the file is opened).
+- This skill bundles its own `references/denylist.json`, an identical copy of
+  the other skills' denylist, so the check also works when the skill is
+  installed separately and `--preflight-script` is passed.
 
 ## Procedure
 

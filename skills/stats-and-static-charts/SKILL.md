@@ -61,9 +61,11 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
 
 ## Quick Reference
 
-- Exit 0 completed; 1 internal; 2 usage, missing sidecar, missing `--seed`,
-  or B < 2000; 3 metadata or schema failure; 4 no-clobber; 5 missing Tier 1;
-  6 refused input.
+- Exit 0 completed; 1 internal; 2 usage, missing sidecar, unreadable or
+  malformed sidecar, missing `--seed`, or B < 2000; 3 metadata or schema
+  failure; 4 no-clobber; 5 missing Tier 1; 6 refused input, including a
+  `--meta` file that is denylisted or is a symbolic link to a denylisted file
+  (checked before the file is opened).
 - Descriptives: N_total, N_valid, N_missing, N_void_excluded, min, p10, p25,
   median, p75, IQR, p90, p95, max, mean, SD. Percentile method: linear
   interpolation (inclusive), recorded.

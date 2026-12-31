@@ -53,6 +53,7 @@ FORBIDDEN_IMPORT = re.compile(r"^\s*(?:import|from)\s+(?:telegram|discord)\b", r
 
 ELF_MAGIC = b"\x7fELF"
 BINARY_EXT = {".pyc", ".pyo", ".so", ".o", ".a", ".dll", ".dylib"}
+SUBPROCESS_TIMEOUT_S = 120
 SCRATCH_PAT = re.compile(r"(?:^|/)(?:_tmp\d*|\.pytest_cache|\.mypy_cache)$")
 PREBUILT_REUSE = re.compile(r"if not os\.path\.exists\(exe\)")
 
@@ -206,16 +207,27 @@ def main(argv: list[str] | None = None) -> int:
            sum(1 for h in secret_hits if h["rule_name"] == "AST_PARSE"))
 
     if shutil.which("ruff"):
-        proc = subprocess.run(["ruff", "check", root], capture_output=True, text=True)
-        record("RUFF", "PASS" if proc.returncode == 0 else "FAIL", proc.returncode)
+        try:
+            proc = subprocess.run(["ruff", "check", root], capture_output=True, text=True,
+                                  check=False, timeout=SUBPROCESS_TIMEOUT_S)
+            record("RUFF", "PASS" if proc.returncode == 0 else "FAIL", proc.returncode)
+        except subprocess.TimeoutExpired:
+            record("RUFF", "FAIL", 1, [f"ruff timed out after {SUBPROCESS_TIMEOUT_S} seconds"])
+        except OSError as exc:
+            record("RUFF", "FAIL", 1, [f"ruff could not be run: {exc.__class__.__name__}"])
     else:
         record("RUFF", "UNCHECKED", 0, ["ruff not installed; not auto-installed"])
 
     if shutil.which("bash"):
         bad = []
         for full in sh_files:
-            proc = subprocess.run(["bash", "-n", full], capture_output=True, text=True)
-            if proc.returncode != 0:
+            try:
+                proc = subprocess.run(["bash", "-n", full], capture_output=True, text=True,
+                                      check=False, timeout=SUBPROCESS_TIMEOUT_S)
+                failed = proc.returncode != 0
+            except (subprocess.TimeoutExpired, OSError):
+                failed = True
+            if failed:
                 bad.append(os.path.relpath(full, root))
         record("BASH_SYNTAX", "FAIL" if bad else "PASS", len(bad), bad)
     else:

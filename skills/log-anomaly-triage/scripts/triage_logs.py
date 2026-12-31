@@ -30,12 +30,27 @@ import sys
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _common as C  # noqa: E402
+import _common as C
 
 SKILL = "log-anomaly-triage"
 STAGE = "triage"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DENYLIST = os.path.join(HERE, "..", "references", "denylist.json")
+
+
+def cli_path_denylisted(path: str, patterns: list[str]) -> str | None:
+    """Return the denylist pattern matching a CLI-supplied path, or None.
+
+    Keeps every match of denylist_matches on the path as given and on its
+    absolute path, and adds the fully resolved path, so a symbolic link whose
+    target is denylisted is refused too. Checked before any bytes are read.
+    """
+    candidates = [path, os.path.abspath(path), os.path.realpath(path)]
+    for cand in candidates:
+        pat = C.denylist_matches(cand, patterns)
+        if pat:
+            return pat
+    return None
 
 DEFAULT_THRESHOLDS = {
     "schema_version": "1",
@@ -99,6 +114,18 @@ def main(argv: list[str] | None = None) -> int:
             C.emit_json(C.make_receipt(SKILL, STAGE, status="error", error="invalid --assume-tz zone", exit_code=2))
             return 2
 
+    try:
+        deny_patterns = C.load_denylist(DENYLIST)
+    except C.DenylistError as exc:
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
+                                   exit_code=2))
+        return 2
+    if args.thresholds and cli_path_denylisted(args.thresholds, deny_patterns):
+        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                   error="--thresholds file is denylisted", exit_code=6))
+        return 6
+
     thresholds = dict(DEFAULT_THRESHOLDS)
     threshold_source = "default"
     threshold_sha = None
@@ -116,14 +143,6 @@ def main(argv: list[str] | None = None) -> int:
         thresholds.update(doc)
         threshold_source = "file"
         threshold_sha = C.sha256_file(args.thresholds)
-
-    try:
-        deny_patterns = C.load_denylist(DENYLIST)
-    except C.DenylistError as exc:
-        C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
-                                   error=f"denylist unavailable, refusing to continue: {exc.message}",
-                                   exit_code=2))
-        return 2
 
     groups: dict[tuple, dict] = {}
     hard: dict[str, dict] = {}

@@ -52,7 +52,7 @@ Each skill lives in its own directory directly under `skills/`, with a `SKILL.md
 
 - `journal-append-only` bundles the secret scanner it runs on each new entry (`scripts/preflight_scan.py`) and that scanner's rule files.
 - `bundle-seal-preflight` bundles the rule files its secret scan reads.
-- `change-gate-five-part-report` calls the `bundle-seal-preflight` pre-flight script. Install both skills side by side, or pass `--preflight-script <path>`. If the pre-flight script is not found, the gate fails with `preflight:script-missing`.
+- `change-gate-five-part-report` bundles its own `references/denylist.json`, identical to the denylist in the other skills, and calls the `bundle-seal-preflight` pre-flight script. Install both skills side by side, or pass `--preflight-script <path>`. If the pre-flight script is not found, the gate fails with `preflight:script-missing`.
 
 ## Requirements
 

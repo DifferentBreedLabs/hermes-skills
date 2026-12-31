@@ -24,13 +24,28 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _common as C  # noqa: E402
-from stream_inspect import EXT_FORMAT, infer_type  # noqa: E402
+import _common as C
+from stream_inspect import EXT_FORMAT, infer_type
 
 SKILL = "data-stream-inspect"
 STAGE = "schema-validate"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DENYLIST = os.path.join(HERE, "..", "references", "denylist.json")
+
+
+def cli_path_denylisted(path: str, patterns: list[str]) -> str | None:
+    """Return the denylist pattern matching a CLI-supplied path, or None.
+
+    Keeps every match of denylist_matches on the path as given and on its
+    absolute path, and adds the fully resolved path, so a symbolic link whose
+    target is denylisted is refused too. Checked before any bytes are read.
+    """
+    candidates = [path, os.path.abspath(path), os.path.realpath(path)]
+    for cand in candidates:
+        pat = C.denylist_matches(cand, patterns)
+        if pat:
+            return pat
+    return None
 
 TYPE_MAP = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
             "object": dict, "array": list, "null": type(None)}
@@ -81,6 +96,11 @@ def main(argv: list[str] | None = None) -> int:
                                    error=f"denylist unavailable, refusing to continue: {exc.message}",
                                    exit_code=2))
         return 2
+    for label, cli_path in (("--schema", args.schema), ("--baseline", args.baseline)):
+        if cli_path and cli_path_denylisted(cli_path, deny_patterns):
+            C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                       error=f"{label} file is denylisted", exit_code=6))
+            return 6
     try:
         schema = json.loads(open(args.schema, "rb").read().decode("utf-8"))
     except (OSError, ValueError) as exc:
@@ -139,7 +159,12 @@ def main(argv: list[str] | None = None) -> int:
 
     drift = None
     if args.baseline:
-        base_schema = json.loads(open(args.baseline, "rb").read().decode("utf-8"))
+        try:
+            base_schema = json.loads(open(args.baseline, "rb").read().decode("utf-8"))
+        except (OSError, ValueError) as exc:
+            C.emit_json(C.make_receipt(SKILL, STAGE, status="error",
+                                       error=f"unreadable baseline: {exc.__class__.__name__}", exit_code=2))
+            return 2
         base_cols = base_schema.get("columns", {})
         drift = {
             "added": sorted(set(schema_cols) - set(base_cols)),

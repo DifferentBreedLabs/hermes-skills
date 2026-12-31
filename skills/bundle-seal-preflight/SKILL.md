@@ -71,8 +71,15 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 python3 -B "${HERMES_SKILL_DIR}/scrip
   `--check-tarball` path against `references/denylist.json` before any byte
   is read. A match is never opened and makes the pre-flight FAIL (exit 1),
   so seal_bundle.py refuses to seal it.
-- seal exit 0 sealed and verified; 1 pre-flight failed, manifest exists, or
-  boundary violation; 2 invalid CLI args.
+- seal exit 0 sealed and verified; 1 pre-flight failed, manifest exists,
+  boundary violation, `--manifest-name` is denylisted (checked, including its
+  resolved path, before anything is written), or the internal pre-flight
+  timed out; 2 invalid CLI args, or `references/denylist.json` is missing,
+  unreadable, or malformed (fail closed).
+- Subprocesses (`ruff`, `bash -n`, and the internal pre-flight) run with a
+  120-second timeout. A timed-out `ruff` or `bash -n` is recorded as FAIL, and
+  a timed-out internal pre-flight makes seal_bundle.py exit 1 with a JSON
+  error receipt; none of them writes a manifest.
 - Forbidden-channel patterns are stored in bracket-dot form so this universal
   skill emits no literal endpoint for either forbidden chat channel.
 
